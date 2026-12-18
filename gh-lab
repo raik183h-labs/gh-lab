@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
-# gh lab <assignment>  —  RAIK183H
-# Accepts the assignment (or joins your partner's), adds your partner,
-# downloads the code, and opens it. Safe to run again any time.
+# gh lab clone <assignment>  —  RAIK183H
+# Starts the assignment (or joins your partner's), adds your partner,
+# downloads the code into ~/RAIK183H/Labs (homework: ~/RAIK183H/Homework),
+# and opens it in VS Code. Safe to run again any time. `accept` still works as
+# another name for `clone`.
 set -uo pipefail
 
 CLASSROOMS="raik183h-labs/raik-183h-labs RAIK183H-Fall2026/raik-183h"
 
-# Course editor extensions. Checkstyle isn't on Open VSX, so it ships as a file.
+# Course editor extensions (VS Code). Checkstyle isn't on Open VSX, so it ships as a file.
 EXTENSIONS="specstory.specstory-vscode xyz.local-history redhat.java"
 CHECKSTYLE_ID="shengchen.vscode-checkstyle"
 CHECKSTYLE_VSIX="https://raw.githubusercontent.com/raik183h-labs/setup/main/CheckstyleForJava.vsix"
@@ -77,26 +79,31 @@ self_update() {
 self_update "$@"
 
 CMD="${RAIK_CMD:-lab}"
+
+# Where assignments get downloaded. Fixed from day one, so every student's
+# folder looks the same and a TA can say "open Labs" without asking where yours
+# is: ~/RAIK183H/Labs for labs, ~/RAIK183H/Homework for homework. `gh lab --here`
+# overrides it for that command. The override lives in git config, so it works
+# the same in Terminal and Git Bash and survives reinstalls.
+default_dir() { printf '%s/RAIK183H/%s' "$HOME" "$([ "$CMD" = homework ] && echo Homework || echo Labs)"; }
+# shellcheck disable=SC2088  # the tilde is display text, not a path
+default_dir_display() { printf '~/RAIK183H/%s' "$([ "$CMD" = homework ] && echo Homework || echo Labs)"; }
+override_dir() { git config --global --get "raik.$CMD.coursedir" 2>/dev/null; }
+course_dir() { local d; d="$(override_dir)"; printf '%s' "${d:-$(default_dir)}"; }
+# `clone` is the verb; `accept` is the old name for it and keeps working so old
+# docs and muscle memory still do the right thing. A bare assignment name works too.
+case "${1:-}" in clone|accept) shift ;; esac
 SLUG="${1:-}"
 if [ -z "$SLUG" ]; then
-  printf 'Usage:  gh %s <assignment-name>\n' "$CMD"
-  if [ "$CMD" = homework ]; then printf 'Example: gh homework homework-3\n'
-  else printf 'Example: gh lab lab-loops-1\n'; fi
+  printf 'Usage:  gh %s clone <assignment-name>\n' "$CMD"
+  if [ "$CMD" = homework ]; then printf 'Example: gh homework clone homework-3\n'
+  else printf 'Example: gh lab clone lab-loops-1\n'; fi
+  printf '\nAssignments are downloaded to %s/<assignment-name>\n' "$(default_dir_display)"
   printf '\nAlso:\n'
-  printf '  gh %s --here          put assignments in the folder you are in now\n' "$CMD"
-  printf '  gh %s --ide vscode    open your work in VS Code (or: cursor, auto)\n' "$CMD"
+  printf '  gh %s --here          use the folder you are in now instead\n' "$CMD"
   printf '  gh %s --key <key>     save the access key your instructor posted\n' "$CMD"
   printf '\nStuck? Run:  gh %s --check\n' "$CMD"; exit 1
 fi
-
-# Where assignments get downloaded. Set once with `gh lab --here`; kept in git
-# config so it works the same in Terminal and Git Bash and survives reinstalls.
-course_dir() { git config --global --get raik.coursedir 2>/dev/null; }
-
-# Which editor to open. Set once with `gh lab --ide vscode`, and kept in git
-# config next to the course folder for the same reasons. Empty means "decide
-# automatically", which is what everyone gets until they ask for something else.
-ide_pref() { git config --global --get raik.ide 2>/dev/null; }
 
 # The labs classroom publishes its assignments at an unlisted address,
 # <classroom>/<key>/assignments.json instead of <classroom>/assignments.json.
@@ -174,99 +181,38 @@ fetch_manifest() {   # fetch_manifest <org> <classroom>
 
 if [ "$SLUG" = "--here" ]; then
   say "Course folder"
-  if git config --global raik.coursedir "$PWD" 2>/dev/null; then
+  if git config --global "raik.$CMD.coursedir" "$PWD" 2>/dev/null; then
     ok "$PWD"
     printf '\n  From now on, %s puts every assignment here — no matter\n' "gh $CMD"
-    printf '  which folder your terminal is in when you run it.\n\n'
+    printf '  which folder your terminal is in when you run it.\n'
+    printf '  (Without this, they go in %s.)\n\n' "$(default_dir_display)"
     exit 0
   fi
   die "Couldn't save that. Is git installed?"
 fi
 
-# How to tell someone to put their editor's command on PATH. One place, because
-# the doctor, the `--ide` writer, and the extension installer all need to say it.
+# VS Code is the course editor. Its `code` command is not always on PATH, so
+# the doctor and the extension installer both point at the same one-line fix.
 ide_install_hint() {
-  if [ "$1" = code ]; then
-    printf "  In VS Code: Cmd/Ctrl+Shift+P, run \"Shell Command: Install 'code' command in PATH\".\n"
-  else
-    printf "  In Cursor: Cmd/Ctrl+Shift+P, run \"Install 'cursor' command\".\n"
-  fi
+  printf "  In VS Code: Cmd/Ctrl+Shift+P, run \"Shell Command: Install 'code' command in PATH\".\n"
 }
 
-# Resolves what to open into three globals, so the caller can explain itself:
-#   IDE               the command to run, or empty if there is nothing to run
-#   IDE_SOURCE        "saved" or "found" — where that choice came from
-#   IDE_PREF_MISSING  a saved choice whose command isn't installed, else empty
-#
-# A saved choice wins. Otherwise Cursor, then VS Code, which is the course
-# default and is deliberate (the course moved to Cursor; see the note below).
-#
-# A saved choice whose command is missing is reported rather than quietly
-# swapped for the other editor. Opening an editor nobody picked looks like the
-# setting did nothing, and there is no error to search for.
+# Sets IDE to `code` when it is installed, else empty. Deliberately not named
+# EDITOR: that is the user's variable, and an earlier version assigned to it.
 IDE=""
-IDE_SOURCE=""
-IDE_PREF_MISSING=""
 pick_editor() {
-  IDE=""; IDE_SOURCE=""; IDE_PREF_MISSING=""
-  local want
-  want="$(ide_pref)"
-  if [ -n "$want" ]; then
-    if command -v "$want" >/dev/null 2>&1; then
-      IDE="$want"; IDE_SOURCE=saved; return 0
-    fi
-    IDE_PREF_MISSING="$want"
-    return 0
-  fi
-  IDE_SOURCE=found
-  if   command -v cursor >/dev/null 2>&1; then IDE=cursor
-  elif command -v code   >/dev/null 2>&1; then IDE=code
-  fi
+  IDE=""
+  command -v code >/dev/null 2>&1 && IDE=code
+  return 0
 }
 
+# `--ide` used to switch between editors. There is only one now, so say so
+# rather than failing with an unknown-option message.
 if [ "$SLUG" = "--ide" ]; then
   say "Editor"
-  case "$(lc "${2:-}")" in
-    vscode|vs-code|code) ide=code ;;
-    cursor)              ide=cursor ;;
-    auto|default)
-      # `--unset` exits 5 when the key was never set, which is the same outcome
-      # we want, so the check is "is it gone now", not "did the command succeed".
-      git config --global --unset raik.ide >/dev/null 2>&1 || true
-      if [ -n "$(ide_pref)" ]; then die "Couldn't clear that. Is git installed?"; fi
-      ok "back to picking on its own"
-      printf '\n  %s will use whichever editor it finds, Cursor first.\n\n' "gh $CMD"
-      exit 0
-      ;;
-    "")
-      pick_editor
-      if [ -n "$IDE_PREF_MISSING" ]; then
-        bad "set to $IDE_PREF_MISSING, but there's no '$IDE_PREF_MISSING' command on this computer"
-      elif [ -z "$IDE" ]; then
-        bad "no editor found — neither 'cursor' nor 'code' is on this computer"
-      elif [ "$IDE_SOURCE" = saved ]; then
-        ok "$IDE (you chose this)"
-      else
-        ok "$IDE (found on this computer; you haven't chosen one)"
-      fi
-      printf '\n  To choose:  gh %s --ide vscode\n' "$CMD"
-      printf '              gh %s --ide cursor\n' "$CMD"
-      printf '              gh %s --ide auto     (go back to picking on its own)\n\n' "$CMD"
-      exit 0
-      ;;
-    *) die "I don't know the editor \"$2\". Use:  vscode  or  cursor  (or auto)" ;;
-  esac
-  if ! git config --global raik.ide "$ide" 2>/dev/null; then
-    die "Couldn't save that. Is git installed?"
-  fi
-  ok "$ide"
-  printf '\n  From now on, %s opens your work in %s.\n' "gh $CMD" "$ide"
-  if ! command -v "$ide" >/dev/null 2>&1; then
-    printf '\n'
-    bad "there's no '$ide' command on this computer yet, so nothing will open"
-    ide_install_hint "$ide"
-    printf '  Your choice is saved either way, so you only have to do that once.\n'
-  fi
+  ok "VS Code is the course editor, so there is nothing to choose"
+  pick_editor
+  [ -n "$IDE" ] || { bad "there's no 'code' command on this computer yet"; ide_install_hint; }
   printf '\n'
   exit 0
 fi
@@ -319,15 +265,15 @@ if [ "$SLUG" = "--key" ]; then
 fi
 
 # ---------------------------------------------------------------------------
-# Lab wiring: the two things that make a lab repo actually work in Cursor.
+# Lab wiring: the two things that make a lab repo actually work in VS Code.
 #
 #   lib/*.jar   the JUnit console-standalone jar. It shades in hamcrest, which
 #               plain junit-4.12.jar does NOT — that combination COMPILES fine
 #               and then dies at run time with
 #               ClassNotFoundException: org.hamcrest.SelfDescribing.
 #               Eclipse used to supply hamcrest invisibly through its JUnit
-#               container; Cursor has no such thing, so this broke the moment
-#               the course changed editors.
+#               container; VS Code has no such thing, so a lab needs the
+#               jar sitting in lib/.
 #
 #   config/*.xml + .vscode/settings.json   the Checkstyle ruleset and the
 #               pointer to it. Every rule in the ruleset is severity=warning,
@@ -370,29 +316,74 @@ has_file() {   # has_file <dir> <glob>  — true if at least one match exists
   return 1
 }
 
-# Read one top-level string key out of settings.json without a JSON parser.
-json_str() {   # json_str <file> <key>
-  sed -n "s/.*\"$2\"[[:space:]]*:[[:space:]]*\"\([^\"]*\)\".*/\1/p" "$1" 2>/dev/null | head -1
+# Every line below is one setting in the per-repo .vscode/settings.json, so none
+# of it touches the student's own VS Code settings outside the course folder.
+# The same list writes the file and verifies it, so the two cannot drift apart.
+# Key names were checked against the VS Code docs and the Local History README
+# (see the PR description). Each entry is one line, no trailing comma.
+#
+# Why these:
+#   autoSave afterDelay   every pause in typing is a save, and Local History
+#                         snapshots every save. That trail is how the work was
+#                         typed, which is the point of keeping it.
+#   inline suggestions    ghost-text completion writes the line before the
+#                         student has thought it. Chat and the sidebar are NOT
+#                         touched here; only the as-you-type suggestions.
+#   Local History         the default purge is 30 days and the default exclude
+#                         list is replaced (not extended) by ours, so the
+#                         defaults we still want are repeated here.
+settings_lines() {
+  cat <<LINES
+"java.project.sourcePaths": ["src"]
+"java.project.outputPath": "bin"
+"java.project.referencedLibraries": ["lib/**/*.jar"]
+"java.checkstyle.configuration": "$CS_CONFIG_VALUE"
+"java.checkstyle.autocheck": true
+"files.exclude": { "**/.history": true }
+"files.autoSave": "afterDelay"
+"files.autoSaveDelay": 1500
+"editor.inlineSuggest.enabled": false
+"editor.tabCompletion": "off"
+"github.copilot.enable": { "*": false }
+"github.copilot.nextEditSuggestions.enabled": false
+"editor.insertSpaces": true
+"editor.tabSize": 4
+"editor.detectIndentation": false
+"local-history.enabled": 1
+"local-history.daysLimit": 0
+"local-history.maxDisplay": 100
+"local-history.exclude": ["**/.history/**", "**/.vscode/**", "**/lib/**", "**/bin/**", "**/*.jar", "**/*.class"]
+LINES
 }
 
 write_settings() {   # write_settings <repo dir>
   mkdir -p "$1/.vscode" || return 1
-  cat > "$1/.vscode/settings.json" <<JSON
-{
-    "java.project.sourcePaths": ["src"],
-    "java.project.outputPath": "bin",
-    "java.project.referencedLibraries": ["lib/**/*.jar"],
-    "java.checkstyle.configuration": "$CS_CONFIG_VALUE",
-    "java.checkstyle.autocheck": true,
-    "files.exclude": { "**/.history": true }
+  {
+    printf '{\n'
+    settings_lines | sed '$!s/$/,/; s/^/    /'
+    printf '}\n'
+  } > "$1/.vscode/settings.json"
 }
-JSON
+
+# True when every required setting is in the file with the required value.
+# Whitespace is squeezed first so a hand-reformatted file still passes, and a
+# hand-added extra setting is left alone, and only a missing or changed one fails.
+settings_ok() {   # settings_ok <settings.json>
+  [ -f "$1" ] || return 1
+  local have line
+  have="$(tr -s ' \t\n' ' ' < "$1")"
+  while IFS= read -r line; do
+    case "$have" in *"$line,"*|*"$line }"*) ;; *) return 1 ;; esac
+  done <<LINES
+$(settings_lines | tr -s ' \t')
+LINES
+  return 0
 }
 
 # Report on one lab folder. Repairs settings.json unless $2 is "readonly".
 # Returns 1 if something is wrong that we could not fix.
 check_lab_wiring() {   # check_lab_wiring <repo dir> [readonly]
-  local d="$1" mode="${2:-repair}" rc=0 st="$1/.vscode/settings.json" cfg
+  local d="$1" mode="${2:-repair}" rc=0 st="$1/.vscode/settings.json"
   # Only Java labs have this wiring; a repo with no src/ isn't one.
   [ -d "$d/src" ] || return 0
 
@@ -407,11 +398,9 @@ check_lab_wiring() {   # check_lab_wiring <repo dir> [readonly]
   # while offline gets current rules rather than whatever shipped at clone time.
   if has_file "$d/config" '*.xml'; then refresh_style "$d" "$mode"; fi
 
-  cfg="$(json_str "$st" 'java.checkstyle.configuration')"
-  if [ ! -f "$st" ] || [ "$cfg" != "$CS_CONFIG_VALUE" ] \
-     || ! grep -q 'referencedLibraries' "$st" 2>/dev/null; then
+  if ! settings_ok "$st"; then
     if [ "$mode" = readonly ]; then
-      bad "editor settings need repair — run:  gh $CMD $(basename "$d")"; rc=1
+      bad "editor settings need repair. Run:  gh $CMD clone $(basename "$d")"; rc=1
     elif write_settings "$d"; then ok "editor settings (repaired)"
     else bad "couldn't write $st"; rc=1; fi
   else ok "editor settings"; fi
@@ -438,21 +427,16 @@ if [ "$SLUG" = "--check" ] || [ "$SLUG" = "doctor" ]; then
     printf '                 gh config set git_protocol https -h github.com\n'
   else ok "git protocol ${proto:-https}"; fi
   cd_now="$(course_dir)"
-  if [ -z "$cd_now" ]; then
-    bad "course folder not set — cd to your course folder and run:  gh $CMD --here"
-  elif [ -d "$cd_now" ]; then ok "course folder $cd_now"
+  if [ -d "$cd_now" ]; then ok "course folder $cd_now"
+  elif [ -z "$(override_dir)" ]; then ok "course folder $cd_now (created the first time you run 'gh $CMD clone')"
   else bad "course folder $cd_now (missing — re-run 'gh $CMD --here' somewhere that exists)"; fi
   pick_editor
   ED="$IDE"
   if [ -n "$ED" ]; then
-    # Say where the choice came from. "editor code" alone can't distinguish a
-    # setting that is working from a default that happens to agree with it, and
-    # those two need different advice the day the other editor shows up.
-    if [ "$IDE_SOURCE" = saved ]; then ok "editor       $ED (your choice)"
-    else ok "editor       $ED (found here; choose with 'gh $CMD --ide')"; fi
+    ok "editor       $ED (VS Code)"
     if have="$("$ED" --list-extensions 2>/dev/null | tr 'A-Z' 'a-z')"; then :; else have=""; fi
     if [ -z "$have" ] && ! "$ED" --list-extensions >/dev/null 2>&1; then
-      bad "extensions   couldn't ask $ED — open $ED once, then run this again"
+      bad "extensions   couldn't ask VS Code. Open it once, then run this again"
     else
       for e in $EXTENSIONS $CHECKSTYLE_ID; do
         label="${e#*.}"
@@ -461,16 +445,12 @@ if [ "$SLUG" = "--check" ] || [ "$SLUG" = "doctor" ]; then
           else bad "  $(printf '%-24s' "$label") MISSING — it installs when you run your first lab"; fi
       done
     fi
-  elif [ -n "$IDE_PREF_MISSING" ]; then
-    bad "editor       set to $IDE_PREF_MISSING, but there's no '$IDE_PREF_MISSING' command here"
-    ide_install_hint "$IDE_PREF_MISSING"
-    printf "                 or switch:  gh %s --ide auto\n" "$CMD"
-    bad "extensions   can't check them without the '$IDE_PREF_MISSING' command"
   else
-    bad "editor       no 'cursor' or 'code' command — labs still work, they just won't auto-open"
-    bad "extensions   can't check them without one of those commands"
+    bad "editor       no 'code' command. Labs still work, they just won't auto-open"
+    ide_install_hint
+    bad "extensions   can't check them without the 'code' command"
   fi
-  if [ -n "$cd_now" ] && [ -d "$cd_now" ]; then
+  if [ -d "$cd_now" ]; then
     found=0
     for d in "$cd_now"/*/; do
       [ -d "$d/.git" ] && [ -d "$d/src" ] || continue
@@ -497,6 +477,25 @@ fi
 say "Checking your setup"
 command -v git >/dev/null 2>&1 || die "git isn't installed. See the course setup guide."
 ok "git"
+
+# Two git defaults a team lab needs, set only when the student has not already
+# chosen a value. Never overwrites: a set value, even an odd one, is theirs.
+#   pull.rebase false   new git refuses `git pull` on diverged branches until
+#                       told how to reconcile them, which is the first thing
+#                       that happens when two partners both push. false means
+#                       "merge", which is what the course teaches.
+#   core.editor         a merge commit opens an editor for its message, and the
+#                       default is vim. Only set when VS Code's `code` is here.
+set_git_default() {   # set_git_default <key> <value> <what it does>
+  git config --global --get "$1" >/dev/null 2>&1 && return 0
+  git config --global "$1" "$2" >/dev/null 2>&1 && ok "$3"
+  return 0
+}
+set_git_default pull.rebase false "git setting: when you and a partner both push, git pull will merge your work together"
+if command -v code >/dev/null 2>&1; then
+  set_git_default core.editor "code --wait" "git setting: git opens VS Code, not vim, when it needs you to write a message"
+fi
+
 gh auth status >/dev/null 2>&1 || die "You are not signed in. Run:  gh student login"
 ME=$(gh api user --jq .login 2>/dev/null) || die "Couldn't reach GitHub. Check your internet."
 ok "signed in as $ME"
@@ -776,6 +775,7 @@ fi
 
 NAME="$(basename "$REPO")"
 COURSE="$(course_dir)"
+GIT_BASE="${RAIK_GIT_BASE:-https://github.com}"   # only the tests change this
 
 # Already have this one somewhere? Use it. Downloading a second copy is worse
 # than downloading none — work goes into one copy and gets pushed from neither.
@@ -895,7 +895,6 @@ if [ -n "$DIR" ]; then
     printf '  Everything you wrote is in there and you can open it any time.\n'
     printf '  Getting the new version now. The path it prints below is the one to\n'
     printf '  work in from now on.\n\n'
-    REUSE_PARENT="$(dirname "$OLD")"
     DIR=""
   else
     (cd "$DIR" && git pull --ff-only >/dev/null 2>&1) && ok "updated to the latest" || bad "couldn't update — ask a TA"
@@ -904,18 +903,19 @@ if [ -n "$DIR" ]; then
 fi
 
 if [ -z "$DIR" ]; then
-  # The course folder wins even when we just retired a copy from somewhere else.
-  # A replacement landing next to the old one would leave the assignment outside
-  # the course folder for good, and the students this happens to are the ones
-  # least able to go find it again later.
-  if [ -n "$COURSE" ] && [ -d "$COURSE" ]; then DIR="$COURSE/$NAME"
-  elif [ -n "${REUSE_PARENT:-}" ]; then DIR="$REUSE_PARENT/$NAME"
-  else
-    DIR="$NAME"
-    NO_COURSE_DIR=1
-  fi
+  # The course folder always wins, even when we just retired a copy from
+  # somewhere else: a replacement landing next to the old one would leave the
+  # assignment outside the course folder for good.
+  mkdir -p "$COURSE" || die "Couldn't create the folder $COURSE"
+  DIR="$COURSE/$NAME"
   wait_for_content "$REPO" || die "$NOT_READY"
-  if ! CLONE_ERR="$(gh repo clone "$REPO" "$DIR" 2>&1)"; then
+  # Say what is about to run, so a student sees that "download" is just git.
+  # The credential helper below only lends git the sign-in gh already has; it
+  # carries no secret on the command line, so it is left out of what we print.
+  CLONE_URL="$GIT_BASE/$REPO"
+  printf '  -> git clone %s %s\n' "$CLONE_URL" "$DIR"
+  if ! CLONE_ERR="$(git -c credential.helper= -c 'credential.helper=!gh auth git-credential' \
+                       clone "$CLONE_URL" "$DIR" 2>&1)"; then
     [ -n "$CLONE_ERR" ] && printf '%s\n' "  $CLONE_ERR" >&2
     die "Couldn't download the code. The message above says why."
   fi
@@ -924,10 +924,6 @@ if [ -z "$DIR" ]; then
     fill_empty_clone "$DIR" || die "$NOT_READY"
   fi
   ok "downloaded to $(cd "$DIR" && pwd)"
-  if [ "${NO_COURSE_DIR:-0}" = 1 ]; then
-    printf '  Tip: cd to your course folder and run  gh %s --here  once, and\n' "$CMD"
-    printf '       assignments will always land there instead of wherever you are.\n'
-  fi
 fi
 
 # Keep one editor window for the whole course. The workspace file lists every
@@ -950,7 +946,13 @@ build_workspace() {
       first=0
       printf '    { "path": "%s" }' "$n"
     done
-    printf '\n  ],\n  "settings": {}\n}\n'
+    # The same course settings, minus the per-lab Java paths. In a multi-root
+    # workspace VS Code ignores a folder's .vscode/settings.json for settings
+    # that are not folder-scoped (Local History's, for one), so without this
+    # the autosave/Local History/no-ghost-text rules could silently not apply.
+    printf '\n  ],\n  "settings": {\n'
+    settings_lines | grep -v '^"java\.' | sed '$!s/$/,/; s/^/    /'
+    printf '  }\n}\n'
   } > "$tmp" 2>/dev/null && mv "$tmp" "$WS" || { rm -f "$tmp"; return 1; }
   [ "$first" -eq 1 ] && { rm -f "$WS"; return 1; }   # nothing to list
   return 0
@@ -959,9 +961,6 @@ build_workspace() {
 WS_OK=0
 build_workspace && WS_OK=1
 
-# Sets IDE / IDE_SOURCE / IDE_PREF_MISSING. Deliberately not named EDITOR: that
-# is the user's variable, and the old code assigned to it, so an exported
-# `EDITOR=code` was accepted and then thrown away with nothing printed.
 pick_editor
 
 install_extensions() {
@@ -994,26 +993,22 @@ check_lab_wiring "$DIR"
 
 say "Checking your editor"
 if [ -n "$IDE" ]; then install_extensions
-elif [ -n "$IDE_PREF_MISSING" ]; then
-  bad "You picked $IDE_PREF_MISSING, but there's no '$IDE_PREF_MISSING' command, so I can't set up your extensions."
-  ide_install_hint "$IDE_PREF_MISSING"
-  printf "  Or switch editors:  gh %s --ide auto\n" "$CMD"
 else
-  bad "No 'cursor' or 'code' command, so I can't set up your editor extensions."
-  ide_install_hint cursor
+  bad "No 'code' command, so I can't set up your editor extensions."
+  ide_install_hint
   printf "  Then run this again.\n"
 fi
 
 say "Opening"
 if [ -n "$IDE" ]; then
-  TARGET="$DIR"; WHAT="opened in $IDE"
+  TARGET="$DIR"; WHAT="opened in VS Code"
   if [ "$WS_OK" = 1 ]; then
     TARGET="$WS"
     WHAT="opened your course workspace — every assignment is in this one window"
   fi
   if "$IDE" "$TARGET" >/dev/null 2>&1; then ok "$WHAT"
   else
-    bad "Couldn't open your editor automatically."
+    bad "Couldn't open VS Code automatically."
     if [ "$WS_OK" = 1 ]; then
       printf "  Open this file yourself (File > Open):  %s\n" "$WS"
     else
@@ -1021,13 +1016,7 @@ if [ -n "$IDE" ]; then
     fi
   fi
 else
-  if [ -n "$IDE_PREF_MISSING" ]; then
-    bad "You picked $IDE_PREF_MISSING, but there's no '$IDE_PREF_MISSING' command on this computer."
-    ide_install_hint "$IDE_PREF_MISSING"
-    printf "  Or switch editors:  gh %s --ide auto\n" "$CMD"
-  else
-    bad "Couldn't open your editor automatically."
-  fi
+  bad "Couldn't open VS Code automatically."
   printf "  Open this folder yourself:  %s\n" "$(cd "$DIR" && pwd)"
 fi
 printf '\n  \033[1mReady.\033[0m Your work goes in %s/\n' "$DIR"
