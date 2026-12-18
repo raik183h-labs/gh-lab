@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Which editor does `gh lab` open, and does it say so when it can't?
+# `gh lab clone`: where it puts the code, what it says it ran, which editor it
+# opens (VS Code only), and the settings it writes.
 #
 # Runs the REAL gh-lab main path end to end against stubbed `gh`, `curl` and
 # editors, in a throwaway HOME. Nothing here touches your git config, your
@@ -54,7 +55,6 @@ if [ "$1" = api ]; then
   exit 1
 fi
 [ "$1 $2" = "student accept" ] && { printf '%s/%s-%s-teststudent' "$3" "$4" "$5" > "$T/created"; exit 0; }
-[ "$1 $2" = "repo clone" ] && { git clone -q "$T/origin.git" "$4"; exit $?; }
 exit 1
 EOF
 
@@ -89,19 +89,24 @@ EOF
 }
 
 # --- one scenario -----------------------------------------------------------
-# run <name> <editors-present> <pref|-> [extra env...]
+# run <name> <editors-present> [verb|-] [extra env...]
 # Leaves $T set, so a caller can inspect $T/opened.log and $T/out.
 run() {
-  local name="$1" present="$2" pref="$3"; shift 3
+  local name="$1" present="$2" verb="$3"; shift 3
+  [ "$verb" = - ] && verb=""
   T="$WORK/$name"; export T
   mkdir -p "$T/bin" "$T/home/.config" "$T/course"
 
-  git init -q --bare "$T/origin.git"
+  # The "GitHub" the script clones from: $RAIK_GIT_BASE/<org>/<repo>
+  ORIGIN="$T/gh/raik183h-labs/raik-183h-labs-lab-loops-1-teststudent"
+  mkdir -p "$(dirname "$ORIGIN")"
+  git init -q --bare "$ORIGIN"
   git init -q "$T/seed"
-  ( cd "$T/seed" && mkdir -p src && echo 'class Main {}' > src/Main.java \
+  ( cd "$T/seed" && mkdir -p src lib && echo 'class Main {}' > src/Main.java \
+    && echo jar > lib/junit.jar \
     && git -c user.email=t@t -c user.name=t add -A \
     && git -c user.email=t@t -c user.name=t commit -qm init \
-    && git branch -M main && git remote add origin "$T/origin.git" \
+    && git branch -M main && git remote add origin "$ORIGIN" \
     && git push -q origin main ) >/dev/null 2>&1
 
   write_stubs "$T/bin"
@@ -109,14 +114,11 @@ run() {
 
   HOME="$T/home" XDG_CONFIG_HOME="$T/home/.config" \
     git config --global user.email t@t
-  HOME="$T/home" XDG_CONFIG_HOME="$T/home/.config" \
-    git config --global raik.coursedir "$T/course"
-  [ "$pref" != "-" ] && HOME="$T/home" XDG_CONFIG_HOME="$T/home/.config" \
-    git config --global raik.ide "$pref"
+  LABS="$T/home/RAIK183H/Labs"
 
   env -i T="$T" HOME="$T/home" XDG_CONFIG_HOME="$T/home/.config" \
-      PATH="$T/bin:/usr/bin:/bin" RAIK_NO_UPDATE=1 "$@" \
-      bash "$LAB" lab-loops-1 > "$T/out" 2>&1
+      PATH="$T/bin:/usr/bin:/bin" RAIK_NO_UPDATE=1 RAIK_GIT_BASE="$T/gh" "$@" \
+      bash "$LAB" ${verb:+"$verb"} lab-loops-1 > "$T/out" 2>&1
 }
 
 # Empty when nothing was opened -- the file only exists if a stub editor ran.
@@ -132,49 +134,109 @@ says()    { # says <description> <substring>
   else red "  FAIL  $1 -- output never said: $2"; FAIL=$((FAIL+1)); fi
 }
 
-printf '\nEditor selection (%s)\n\n' "$LAB"
+printf '\nclone (%s)\n\n' "$LAB"
 
-echo "no preference set -- unchanged from before --ide existed"
-run nopref-both "cursor code" -
-check "both installed: Cursor wins (the course default)" "cursor" "$(opened)"
-run nopref-code "code" -
-check "only VS Code installed: VS Code" "code" "$(opened)"
-
-echo
-echo "a saved preference decides it"
-run pref-code "cursor code" code
-check "--ide vscode beats Cursor-first" "code" "$(opened)"
-check "extensions go to the chosen editor" "code" "$(head -1 "$T/code.ext" >/dev/null 2>&1 && echo code)"
-run pref-cursor "cursor code" cursor
-check "--ide cursor still works" "cursor" "$(opened)"
+echo "fixed folders, no setup"
+run basic "code" clone
+check "VS Code opens" "code" "$(opened)"
+check "labs land in ~/RAIK183H/Labs" "yes" "$([ -f "$LABS/raik-183h-labs-lab-loops-1-teststudent/src/Main.java" ] && echo yes)"
+says  "echoes the real git command" "-> git clone $T/gh/raik183h-labs/raik-183h-labs-lab-loops-1-teststudent $LABS/raik-183h-labs-lab-loops-1-teststudent"
+check "no token on the line it echoes" "0" "$(grep -c -i 'token\|password' "$T/out")"
+check "the course workspace is beside the lab" "yes" "$([ -f "$LABS/RAIK183H.code-workspace" ] && echo yes)"
 
 echo
-echo "a preference whose command is missing is reported, never swapped"
-run pref-missing "code" cursor
-check "nothing is opened" "" "$(opened)"
-says  "names the editor you chose" "You picked cursor"
-says  "tells you how to fix it"    "Install 'cursor' command"
-says  "offers the way out"         "--ide auto"
+echo "accept is still accepted, and so is a bare name"
+run alias "code" accept
+check "accept clones into Labs" "yes" "$([ -d "$LABS/raik-183h-labs-lab-loops-1-teststudent/.git" ] && echo yes)"
+run bare "code" -
+check "no verb clones into Labs" "yes" "$([ -d "$LABS/raik-183h-labs-lab-loops-1-teststudent/.git" ] && echo yes)"
 
 echo
-echo "no editor at all"
-run no-editor "" -
-check "nothing is opened" "" "$(opened)"
-says  "names both commands" "No 'cursor' or 'code' command"
-run no-editor-pref "" code
-says  "a VS Code preference gets VS Code's own instructions" "Shell Command: Install 'code' command in PATH"
+echo "homework goes to ~/RAIK183H/Homework"
+run hw "code" clone RAIK_CMD=homework
+check "Homework folder used" "yes" "$([ -d "$T/home/RAIK183H/Homework/raik-183h-labs-lab-loops-1-teststudent/.git" ] && echo yes)"
+check "Labs folder not created" "no" "$([ -d "$LABS" ] && echo yes || echo no)"
+
+echo
+echo "--here still overrides"
+mkdir -p "$WORK/here-dir"
+run here "code" clone
+HOME="$T/home" XDG_CONFIG_HOME="$T/home/.config" git config --global raik.lab.coursedir "$WORK/here-dir"
+rm -rf "$LABS"
+env -i T="$T" HOME="$T/home" XDG_CONFIG_HOME="$T/home/.config" PATH="$T/bin:/usr/bin:/bin" \
+    RAIK_NO_UPDATE=1 RAIK_GIT_BASE="$T/gh" bash "$LAB" clone lab-loops-1 >/dev/null 2>&1
+check "override folder used" "yes" "$([ -d "$WORK/here-dir/raik-183h-labs-lab-loops-1-teststudent/.git" ] && echo yes)"
+
+echo
+echo "VS Code only"
+run both "cursor code" clone
+check "Cursor is ignored even when installed" "code" "$(opened)"
+run cursor-only "cursor" clone
+check "Cursor alone opens nothing" "" "$(opened)"
+says  "asks for the code command" "No 'code' command"
+says  "tells you how to fix it"   "Shell Command: Install 'code' command in PATH"
+run no-editor "" clone
+check "no editor: nothing opened, folder still created" "yes" "$([ -d "$LABS/raik-183h-labs-lab-loops-1-teststudent/.git" ] && echo yes)"
+echo "  (--ide is a friendly no-op now)"
+env -i T="$T" HOME="$T/home" XDG_CONFIG_HOME="$T/home/.config" PATH="$T/bin:/usr/bin:/bin" \
+    RAIK_NO_UPDATE=1 bash "$LAB" --ide > "$T/out" 2>&1
+says  "--ide explains there is nothing to choose" "nothing to choose"
+
+echo
+echo "workspace settings"
+run settings "code" clone
+ST="$LABS/raik-183h-labs-lab-loops-1-teststudent/.vscode/settings.json"
+for k in '"files.autoSave": "afterDelay"' '"files.autoSaveDelay": 1500' \
+         '"editor.inlineSuggest.enabled": false' '"editor.tabCompletion": "off"' \
+         '"github.copilot.enable": { "*": false }' '"editor.insertSpaces": true' \
+         '"editor.tabSize": 4' '"editor.detectIndentation": false' \
+         '"local-history.daysLimit": 0' '"**/lib/**"' '"**/*.class"' \
+         '"files.exclude": { "**/.history": true }'; do
+  check "settings.json has $k" "yes" "$(grep -qF -- "$k" "$ST" && echo yes)"
+done
+check "settings.json is valid JSON" "ok" "$(python3 -I -c 'import json,sys;json.load(open(sys.argv[1]));print("ok")' "$ST" 2>&1)"
+check "workspace file carries the autosave setting" "yes" "$(grep -qF '"files.autoSave": "afterDelay"' "$LABS/RAIK183H.code-workspace" && echo yes)"
+check "workspace file has no per-lab java paths" "0" "$(grep -c 'java\.' "$LABS/RAIK183H.code-workspace")"
+check "workspace file is valid JSON" "ok" "$(python3 -I -c 'import json,sys;json.load(open(sys.argv[1]));print("ok")' "$LABS/RAIK183H.code-workspace" 2>&1)"
+echo "an old settings.json (no autosave) is repaired on the next run"
+printf '{ "java.checkstyle.configuration": "x" }\n' > "$ST"
+env -i T="$T" HOME="$T/home" XDG_CONFIG_HOME="$T/home/.config" PATH="$T/bin:/usr/bin:/bin" \
+    RAIK_NO_UPDATE=1 RAIK_GIT_BASE="$T/gh" bash "$LAB" clone lab-loops-1 > "$T/out" 2>&1
+says  "reports the repair" "editor settings (repaired)"
+check "autosave is back" "yes" "$(grep -qF '"files.autoSave": "afterDelay"' "$ST" && echo yes)"
+env -i T="$T" HOME="$T/home" XDG_CONFIG_HOME="$T/home/.config" PATH="$T/bin:/usr/bin:/bin" \
+    RAIK_NO_UPDATE=1 RAIK_GIT_BASE="$T/gh" bash "$LAB" clone lab-loops-1 > "$T/out" 2>&1
+says  "a current file is left alone" "editor settings"
+check "and not 'repaired' again" "0" "$(grep -c repaired "$T/out")"
 
 echo
 echo "the user's own \$EDITOR is left alone"
-run keeps-editor "cursor code" - EDITOR=emacs
+run keeps-editor "code" clone EDITOR=emacs
 check "a child process still sees EDITOR=emacs" "EDITOR=[emacs]" "$(sort -u "$T/child-env.log" | tr '\n' ' ' | sed 's/ $//')"
 
 echo
 echo "running it twice"
-run rerun "cursor code" code
+run rerun "code" clone
 env -i T="$T" HOME="$T/home" XDG_CONFIG_HOME="$T/home/.config" \
-    PATH="$T/bin:/usr/bin:/bin" RAIK_NO_UPDATE=1 bash "$LAB" lab-loops-1 >/dev/null 2>&1
-check "second run opens the same editor" "code code" "$(opened)"
+    PATH="$T/bin:/usr/bin:/bin" RAIK_NO_UPDATE=1 RAIK_GIT_BASE="$T/gh" bash "$LAB" clone lab-loops-1 >/dev/null 2>&1
+check "second run opens VS Code again" "code code" "$(opened)"
+
+echo
+echo "first-run git defaults"
+run gitdef "code" clone
+G() { HOME="$T/home" XDG_CONFIG_HOME="$T/home/.config" git config --global --get "$1"; }
+check "pull.rebase set to false" "false" "$(G pull.rebase)"
+check "core.editor set to code --wait" "code --wait" "$(G core.editor)"
+says  "says what pull.rebase does" "git pull will merge"
+run gitdef-mine "code" clone
+HOME="$T/home" XDG_CONFIG_HOME="$T/home/.config" git config --global pull.rebase true
+HOME="$T/home" XDG_CONFIG_HOME="$T/home/.config" git config --global core.editor nano
+env -i T="$T" HOME="$T/home" XDG_CONFIG_HOME="$T/home/.config" PATH="$T/bin:/usr/bin:/bin" \
+    RAIK_NO_UPDATE=1 RAIK_GIT_BASE="$T/gh" bash "$LAB" clone lab-loops-1 >/dev/null 2>&1
+check "an existing pull.rebase is kept" "true" "$(G pull.rebase)"
+check "an existing core.editor is kept" "nano" "$(G core.editor)"
+run gitdef-nocode "" clone
+check "no code command: core.editor left unset" "" "$(G core.editor)"
 
 printf '\n%s passed, %s failed\n\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]
