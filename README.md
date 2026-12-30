@@ -6,15 +6,17 @@ One command to start a RAIK183H lab.
 gh extension install raik183h-labs/gh-lab
 ```
 
-Then, from the folder where you keep your course work:
+Then:
 
 ```
-gh lab lab-loops-1
+gh lab clone lab-loops-1
 ```
 
 It asks who you are working with, sets up your team's repository, downloads the
-code, and opens it in your editor. Safe to run again any time — if you close
-your terminal or come back the next day, run the same command.
+code into `~/RAIK183H/Labs/`, and opens it in VS Code. It prints the `git clone`
+command it runs, so you can see what is happening. Safe to run again any time:
+if you close your terminal or come back the next day, run the same command.
+(`gh lab accept lab-loops-1` still works too.)
 
 ## Working with a partner, or two
 
@@ -28,20 +30,18 @@ Everyone on the team runs the same command and lists the *other* members. One
 repository is created for the team — whoever ran it first — and everyone else is
 added to it. Press Enter with nothing typed if you are working alone.
 
-## Choosing your editor
+## Where your work goes
 
-By default it opens whichever editor it finds, Cursor first and then VS Code.
-To pin it to one:
+Labs go in `~/RAIK183H/Labs/` and homework goes in `~/RAIK183H/Homework/`. The
+folders are created for you. If you would rather keep them somewhere else, `cd`
+into that folder and run `gh lab --here` once.
 
-```
-gh lab --ide vscode
-gh lab --ide cursor
-gh lab --ide auto     # go back to picking on its own
-```
+## Editor
 
-The choice is saved in your global git config (`raik.ide`), so it is the same in
-Terminal and in Git Bash, and it survives reinstalling the extension. Run
-`gh lab --ide` with nothing after it to see what is in effect right now.
+VS Code is the course editor. Each lab comes with its own workspace settings
+(autosave, Checkstyle, Local History, and no AI inline suggestions) in the
+lab's `.vscode/settings.json`, which `gh lab clone` repairs if it drifts. They
+only apply inside the lab folder, never to the rest of your VS Code.
 
 ## If something goes wrong
 
